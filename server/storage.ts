@@ -1,38 +1,77 @@
-import { type User, type InsertUser } from "@shared/schema";
-import { randomUUID } from "crypto";
-
-// modify the interface with any CRUD methods
-// you might need
+import { db } from "./db";
+import { analysisHistory, profileCache, type AnalysisHistory, type InsertAnalysisHistory, type ProfileCache, type InsertProfileCache } from "@shared/schema";
+import { eq, desc } from "drizzle-orm";
 
 export interface IStorage {
-  getUser(id: string): Promise<User | undefined>;
-  getUserByUsername(username: string): Promise<User | undefined>;
-  createUser(user: InsertUser): Promise<User>;
+  // Analysis History
+  saveAnalysis(data: InsertAnalysisHistory): Promise<AnalysisHistory>;
+  getRecentAnalyses(limit?: number): Promise<AnalysisHistory[]>;
+  getAnalysisById(id: number): Promise<AnalysisHistory | undefined>;
+
+  // Profile Cache
+  getCachedProfile(username: string): Promise<ProfileCache | undefined>;
+  setCachedProfile(data: InsertProfileCache): Promise<ProfileCache>;
+  clearExpiredCache(): Promise<void>;
 }
 
-export class MemStorage implements IStorage {
-  private users: Map<string, User>;
-
-  constructor() {
-    this.users = new Map();
+export class DatabaseStorage implements IStorage {
+  async saveAnalysis(data: InsertAnalysisHistory): Promise<AnalysisHistory> {
+    const [analysis] = await db
+      .insert(analysisHistory)
+      .values(data as any)
+      .returning();
+    return analysis;
   }
 
-  async getUser(id: string): Promise<User | undefined> {
-    return this.users.get(id);
+  async getRecentAnalyses(limit: number = 10): Promise<AnalysisHistory[]> {
+    return await db
+      .select()
+      .from(analysisHistory)
+      .orderBy(desc(analysisHistory.createdAt))
+      .limit(limit);
   }
 
-  async getUserByUsername(username: string): Promise<User | undefined> {
-    return Array.from(this.users.values()).find(
-      (user) => user.username === username,
-    );
+  async getAnalysisById(id: number): Promise<AnalysisHistory | undefined> {
+    const [analysis] = await db
+      .select()
+      .from(analysisHistory)
+      .where(eq(analysisHistory.id, id));
+    return analysis || undefined;
   }
 
-  async createUser(insertUser: InsertUser): Promise<User> {
-    const id = randomUUID();
-    const user: User = { ...insertUser, id };
-    this.users.set(id, user);
-    return user;
+  async getCachedProfile(username: string): Promise<ProfileCache | undefined> {
+    const [cached] = await db
+      .select()
+      .from(profileCache)
+      .where(eq(profileCache.username, username));
+
+    if (!cached) return undefined;
+
+    // Check if expired
+    if (new Date() > cached.expiresAt) {
+      await db.delete(profileCache).where(eq(profileCache.username, username));
+      return undefined;
+    }
+
+    return cached;
+  }
+
+  async setCachedProfile(data: InsertProfileCache): Promise<ProfileCache> {
+    // Upsert: delete old cache and insert new
+    await db.delete(profileCache).where(eq(profileCache.username, (data as any).username));
+
+    const [cached] = await db
+      .insert(profileCache)
+      .values(data as any)
+      .returning();
+    return cached;
+  }
+
+  async clearExpiredCache(): Promise<void> {
+    await db
+      .delete(profileCache)
+      .where(eq(profileCache.expiresAt, new Date()));
   }
 }
 
-export const storage = new MemStorage();
+export const storage = new DatabaseStorage();
